@@ -127,6 +127,52 @@ describe("parseBankMessage", () => {
     assert.equal(result.accountEnvKey, "IBAN_8483");
   });
 
+  it("parses new OTP banka card push notification (Nakup ... pri ... Info: ...)", () => {
+    const result = parseBankMessage(
+      "Nakup 9,99 EUR pri PAYPAL *DISNEYPLUS, 4029357733 NL. Info: +38615834183.",
+      { fallbackDate }
+    );
+
+    assert.ok(result);
+    assert.equal(result.amount, -9990);
+    assert.equal(result.payee, "PAYPAL *DISNEYPLUS");
+    assert.equal(result.notes, "4029357733 NL");
+    assert.equal(result.accountEnvKey, null);
+    assert.equal(result.date.getTime(), fallbackDate.getTime());
+  });
+
+  it("parses card push notification with D.O.O. merchant, refunds, and card digits in title", () => {
+    const pos = parseBankMessage(
+      "Nakup 44,90 EUR pri CF FITNESS D.O.O., MARIBOR SI. Info: +38615834183.",
+      { title: "Kartica ***1234", fallbackDate }
+    );
+
+    assert.ok(pos);
+    assert.equal(pos.amount, -44900);
+    assert.equal(pos.payee, "CF FITNESS D.O.O.");
+    assert.equal(pos.notes, "MARIBOR SI");
+    assert.equal(pos.accountEnvKey, "CARD_1234");
+
+    const refund = parseBankMessage(
+      "Vračilo 9,99 EUR pri PAYPAL *DISNEYPLUS, 4029357733 NL. Info: +38615834183.",
+      { fallbackDate }
+    );
+
+    assert.ok(refund);
+    assert.equal(refund.amount, 9990);
+    assert.equal(refund.payee, "PAYPAL *DISNEYPLUS");
+    assert.equal(refund.notes, "4029357733 NL");
+    assert.equal(refund.accountEnvKey, null);
+
+    // Declined purchase must not be parsed as a transaction
+    assert.equal(
+      parseBankMessage(
+        "Zavrnjen nakup 9,99 EUR pri PAYPAL *DISNEYPLUS, 4029357733 NL. Info: +38615834183."
+      ),
+      null
+    );
+  });
+
   it("parses semicolon-style card purchase notification", () => {
     const result = parseBankMessage(
       "Nakup 4,50 EUR; Trgovec: MERCATOR; Kartica: ***1234",

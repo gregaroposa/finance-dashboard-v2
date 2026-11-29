@@ -5,7 +5,7 @@ export type ParsedBankMessage = {
   amount: number;
   payee: string;
   notes?: string;
-  accountEnvKey: string;
+  accountEnvKey: string | null;
 };
 
 export type ParseBankMessageOptions = {
@@ -62,6 +62,13 @@ function extractCardSuffix(value: string): string | null {
   return digitsMatch ? digitsMatch[1] : null;
 }
 
+function extractCardSuffixFromFreeText(value: string): string | null {
+  const maskedMatch = /(?:\*+|X+)(\d{3,4})\b/i.exec(value);
+  if (maskedMatch) return maskedMatch[1];
+  const labeledMatch = /\bkartic\w*\s+(?:\*+|X+)?(\d{3,4})\b/i.exec(value);
+  return labeledMatch ? labeledMatch[1] : null;
+}
+
 function extractEurAmount(value: string): number | null {
   const match = /([+-]?\d[\d.,]*)\s*(?:EUR\b|€)/i.exec(value);
   if (!match) return null;
@@ -99,7 +106,7 @@ function normalizeMessageBody(
   //   Odliv 11,27 EUR; Prejemnik: NOEL F.; Namen: ...; Racun: SI56***********8483
   const transactionStartIdx = lines.findIndex(
     (line) =>
-      /^(?:Odliv|Priliv|Nakup|Pla[cč]ilo|Dvig|Prejeli\s+ste)\s+[\d+-]/i.test(
+      /^(?:Odliv|Priliv|Nakup|Pla[cč]ilo|Dvig|Vra[cč]ilo|Storno|Prejeli\s+ste)\s+[\d+-]/i.test(
         line
       ) || line.includes(";")
   );
@@ -139,6 +146,76 @@ function parseLegacyCardPurchase(
     amount: -Math.abs(amountMiliunits),
     payee,
     accountEnvKey: `CARD_${cardSuffix}`,
+  };
+}
+
+function parseCardPushPurchase(
+  body: string,
+  title: string,
+  fallbackDate: Date
+): ParsedBankMessage | null {
+  // Examples:
+  //   "Nakup 9,99 EUR pri PAYPAL *DISNEYPLUS, 4029357733 NL. Info: +38615834183."
+  //   "Dvig 50,00 EUR na BA OTP LJUBLJANA, LJUBLJANA SI. Info: +38615834183."
+  //   "Vračilo 9,99 EUR pri PAYPAL *DISNEYPLUS, 4029357733 NL. Info: +38615834183."
+  const pattern =
+    /^(Nakup|Pla[cč]ilo|Dvig|Vra[cč]ilo|Storno)\s+([+-]?\d[\d.,]*)\s*(?:EUR\b|€)(?:\s+s\s+kartico\s+([^\s,;]+))?\s+(?:pri|na)\s+(.+)$/i;
+  const match = pattern.exec(body);
+  if (!match) return null;
+
+  const [, action, amountStr, inlineCard, rawMerchantPart] = match;
+  const amountMiliunits = parseEurAmountToMiliunits(amountStr);
+  if (amountMiliunits === null) return null;
+
+  const isRefund = /^(?:Vra[cč]ilo|Storno)$/i.test(action);
+
+  // Strip trailing bank support footer such as ". Info: +38615834183."
+  let cleanedMerchant = rawMerchantPart
+    .replace(/\s*Info\s*:.*$/i, "")
+    .trim();
+  if (
+    cleanedMerchant.endsWith(".") &&
+    !/\b(?:d\.o\.o|d\.d|s\.p)\.$/i.test(cleanedMerchant)
+  ) {
+    cleanedMerchant = cleanedMerchant.slice(0, -1).trim();
+  }
+  if (!cleanedMerchant) return null;
+
+  const commaIdx = cleanedMerchant.indexOf(",");
+  let payee: string;
+  let notes: string | undefined;
+  if (commaIdx !== -1) {
+    payee = cleanedMerchant.slice(0, commaIdx).trim();
+    const rest = cleanedMerchant.slice(commaIdx + 1).trim();
+    notes = rest || undefined;
+  } else {
+    payee = cleanedMerchant;
+  }
+
+  if (!payee) return null;
+
+  // Check if card/IBAN digits appear inline or in the notification title
+  let accountEnvKey: string | null = null;
+  if (inlineCard) {
+    const suffix = extractCardSuffix(inlineCard);
+    if (suffix) accountEnvKey = `CARD_${suffix}`;
+  }
+  if (!accountEnvKey && title) {
+    const cardSuffix = extractCardSuffixFromFreeText(title);
+    if (cardSuffix) {
+      accountEnvKey = `CARD_${cardSuffix}`;
+    } else {
+      const ibanSuffix = extractIbanSuffix(title);
+      if (ibanSuffix) accountEnvKey = `IBAN_${ibanSuffix}`;
+    }
+  }
+
+  return {
+    date: fallbackDate,
+    amount: isRefund ? Math.abs(amountMiliunits) : -Math.abs(amountMiliunits),
+    payee,
+    notes,
+    accountEnvKey,
   };
 }
 
@@ -334,7 +411,11 @@ export function parseBankMessage(
   const legacyCard = parseLegacyCardPurchase(body, fallbackDate);
   if (legacyCard) return legacyCard;
 
-  // 2) Semicolon-delimited account & notification formats (both new push & legacy SMS)
+  // 2) New OTP banka card push notification ("Nakup 9,99 EUR pri MERCHANT, LOCATION. Info: ...")
+  const cardPush = parseCardPushPurchase(body, title, fallbackDate);
+  if (cardPush) return cardPush;
+
+  // 3) Semicolon-delimited account & notification formats (both new push & legacy SMS)
   return parseSemicolonMessage(body, title, fallbackDate);
 }
 

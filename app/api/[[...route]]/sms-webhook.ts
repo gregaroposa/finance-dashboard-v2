@@ -1,7 +1,7 @@
 // app/api/sms-webhook.ts
 import { Hono } from "hono";
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db/drizzle";
 import { accounts, transactions } from "@/db/schema";
 import { createId } from "@paralleldrive/cuid2";
@@ -19,6 +19,114 @@ const payloadSchema = z.object({
   title: z.string().optional(),
   date: z.string().optional(),
 });
+
+function normalizeEnvValue(value: string | undefined): string | undefined {
+  const cleaned = value?.trim().replace(/^['"]|['"]$/g, "");
+  return cleaned || undefined;
+}
+
+function collectPrefixedAccountIds(prefix: string): string[] {
+  const ids = new Set<string>();
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!key.startsWith(prefix)) continue;
+    const normalized = normalizeEnvValue(value);
+    if (normalized) ids.add(normalized);
+  }
+  return Array.from(ids);
+}
+
+type AccountRecord = { id: string; userId: string };
+type AccountResolution =
+  | { ok: true; account: AccountRecord }
+  | {
+      ok: false;
+      error: string;
+      accountEnvKey?: string;
+      accountId?: string;
+    };
+
+async function resolveAccount(
+  accountEnvKey: string | null
+): Promise<AccountResolution> {
+  if (accountEnvKey) {
+    const accountId = normalizeEnvValue(
+      process.env[accountEnvKey as keyof NodeJS.ProcessEnv]
+    );
+    if (!accountId) {
+      return {
+        ok: false,
+        error: `Unknown account mapping for ${accountEnvKey}`,
+        accountEnvKey,
+      };
+    }
+
+    const [account] = await db
+      .select({ id: accounts.id, userId: accounts.userId })
+      .from(accounts)
+      .where(eq(accounts.id, accountId));
+
+    if (!account) {
+      return {
+        ok: false,
+        error: "Mapped account not found",
+        accountEnvKey,
+        accountId,
+      };
+    }
+
+    return { ok: true, account };
+  }
+
+  // Notification omitted card/IBAN digits (e.g. "Nakup 9,99 EUR pri MERCHANT...").
+  // 1) Check explicit default env vars first.
+  for (const envKey of ["DEFAULT_CARD_ACCOUNT", "DEFAULT_ACCOUNT_ID"] as const) {
+    const accountId = normalizeEnvValue(process.env[envKey]);
+    if (!accountId) continue;
+
+    const [account] = await db
+      .select({ id: accounts.id, userId: accounts.userId })
+      .from(accounts)
+      .where(eq(accounts.id, accountId));
+
+    if (!account) {
+      return {
+        ok: false,
+        error: "Mapped account not found",
+        accountEnvKey: envKey,
+        accountId,
+      };
+    }
+    return { ok: true, account };
+  }
+
+  // 2) Fall back to a single unambiguous valid account mapped via CARD_* or IBAN_*.
+  for (const prefix of ["CARD_", "IBAN_"] as const) {
+    const candidateIds = collectPrefixedAccountIds(prefix);
+    if (candidateIds.length === 0) continue;
+
+    const matchedAccounts = await db
+      .select({ id: accounts.id, userId: accounts.userId })
+      .from(accounts)
+      .where(inArray(accounts.id, candidateIds));
+
+    if (matchedAccounts.length === 1) {
+      return { ok: true, account: matchedAccounts[0] };
+    }
+    if (matchedAccounts.length > 1) {
+      return {
+        ok: false,
+        error:
+          "Multiple accounts configured; set DEFAULT_CARD_ACCOUNT in environment variables",
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    error:
+      "No mapped account found for card notification; set DEFAULT_CARD_ACCOUNT (or CARD_<suffix> / IBAN_<suffix>)",
+  };
+}
 
 app.post("/", async (c) => {
   const rawText = await c.req.text().catch(() => "");
@@ -78,38 +186,22 @@ app.post("/", async (c) => {
 
   const { date, amount, payee, notes, accountEnvKey } = parsedMessage;
 
-  const rawAccountId = accountEnvKey
-    ? (process.env[accountEnvKey as keyof NodeJS.ProcessEnv] as
-        | string
-        | undefined)
-    : undefined;
-  const accountId = rawAccountId?.trim().replace(/^['"]|['"]$/g, "");
-  if (!accountId) {
-    return c.json(
-      { error: `Unknown account mapping for ${accountEnvKey}` },
-      400
-    );
-  }
-
-  // Ensure the mapped account exists (and implicitly ties to a single user via accounts.userId)
-  const [account] = await db
-    .select({ id: accounts.id, userId: accounts.userId })
-    .from(accounts)
-    .where(eq(accounts.id, accountId));
-  if (!account) {
-    console.warn("[sms-webhook] Mapped account not found:", {
-      accountEnvKey,
-      accountId,
-    });
+  const resolved = await resolveAccount(accountEnvKey);
+  if (!resolved.ok) {
+    console.warn("[sms-webhook] Account resolution failed:", resolved);
     return c.json(
       {
-        error: "Mapped account not found",
-        accountEnvKey,
-        accountId,
+        error: resolved.error,
+        ...(resolved.accountEnvKey
+          ? { accountEnvKey: resolved.accountEnvKey }
+          : {}),
+        ...(resolved.accountId ? { accountId: resolved.accountId } : {}),
       },
       400
     );
   }
+
+  const { account } = resolved;
 
   // Insert transaction
   const [transaction] = await db

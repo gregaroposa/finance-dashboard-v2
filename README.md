@@ -47,6 +47,7 @@ Environment variables:
 - `SMS_ALLOWED_SENDERS` — optional, comma-separated allowed senders (phone numbers or app names, matched case-insensitively without whitespace); example: `+38640123123, mBank@Net, OTP banka`.
 - `CARD_<SUFFIX>` — maps card suffix to an `accounts.id`. Example: `CARD_1234=acc_abc123`.
 - `IBAN_<SUFFIX>` — maps account IBAN last 4 digits to an `accounts.id`. Example: `IBAN_8483=acc_abc123`.
+- `DEFAULT_CARD_ACCOUNT` *(optional)* — fallback `accounts.id` used when a card push notification omits card/IBAN digits (otherwise automatically falls back when a single valid `CARD_*` or `IBAN_*` account exists).
 
 Payload example (bank app notification):
 
@@ -78,7 +79,11 @@ Supported message formats
   (also supports `Priliv <amount> EUR; Placnik: ...; Namen: ...; Racun: SI56...`)
   - Maps via `IBAN_8483`
 
-- Card purchase (expense):
+- Bank app push notification — card purchase / ATM withdrawal / refund:
+  `Nakup 9,99 EUR pri PAYPAL *DISNEYPLUS, 4029357733 NL. Info: +38615834183.`
+  - Extracts payee (`PAYPAL *DISNEYPLUS`) and optional location notes (`4029357733 NL`), strips `Info: ...`, and maps via card digits in title/message or `DEFAULT_CARD_ACCOUNT` / unique valid `CARD_*` / `IBAN_*` account.
+
+- Legacy SMS card purchase (expense):
   `NAKUP 28.10.2025 17:24, kartica ***1234, znesek 4,50 EUR, MERCATOR.`
   - Maps via `CARD_1234`
 
