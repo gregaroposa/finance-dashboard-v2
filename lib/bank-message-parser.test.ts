@@ -139,6 +139,26 @@ describe("parseBankMessage", () => {
     assert.equal(result.notes, "4029357733 NL");
     assert.equal(result.accountEnvKey, null);
     assert.equal(result.date.getTime(), fallbackDate.getTime());
+
+    const tusBodyOnly = parseBankMessage(
+      "Nakup 1,84 EUR pri SM M. SOBOTA LEDAVA, MURSKA SOBOTA SI. Info: +38615834183.",
+      { fallbackDate }
+    );
+    assert.ok(tusBodyOnly);
+    assert.equal(tusBodyOnly.amount, -1840);
+    assert.equal(tusBodyOnly.payee, "SM M. SOBOTA LEDAVA");
+    assert.equal(tusBodyOnly.notes, "MURSKA SOBOTA SI");
+    assert.equal(tusBodyOnly.accountEnvKey, null);
+
+    const tusWithTitle = parseBankMessage(
+      "Nakup 1,84 EUR pri SM M. SOBOTA LEDAVA, MURSKA SOBOTA SI. Info: +38615834183.",
+      { title: "Nakup s kartico ***5841", fallbackDate }
+    );
+    assert.ok(tusWithTitle);
+    assert.equal(tusWithTitle.amount, -1840);
+    assert.equal(tusWithTitle.payee, "SM M. SOBOTA LEDAVA");
+    assert.equal(tusWithTitle.notes, "MURSKA SOBOTA SI");
+    assert.equal(tusWithTitle.accountEnvKey, "CARD_5841");
   });
 
   it("parses card push notification with D.O.O. merchant, refunds, and card digits in title", () => {

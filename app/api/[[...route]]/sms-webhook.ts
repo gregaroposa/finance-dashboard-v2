@@ -25,14 +25,16 @@ function normalizeEnvValue(value: string | undefined): string | undefined {
   return cleaned || undefined;
 }
 
-function collectPrefixedAccountIds(prefix: string): string[] {
-  const ids = new Set<string>();
+function collectPrefixedEnvEntries(
+  prefix: string
+): Array<{ envKey: string; accountId: string }> {
+  const entries: Array<{ envKey: string; accountId: string }> = [];
   for (const [key, value] of Object.entries(process.env)) {
     if (!key.startsWith(prefix)) continue;
     const normalized = normalizeEnvValue(value);
-    if (normalized) ids.add(normalized);
+    if (normalized) entries.push({ envKey: key, accountId: normalized });
   }
-  return Array.from(ids);
+  return entries;
 }
 
 type AccountRecord = { id: string; userId: string };
@@ -43,7 +45,31 @@ type AccountResolution =
       error: string;
       accountEnvKey?: string;
       accountId?: string;
+      conflictingEnvKeys?: string[];
     };
+
+async function resolveExplicitDefaultAccount(): Promise<AccountResolution | null> {
+  for (const envKey of ["DEFAULT_CARD_ACCOUNT", "DEFAULT_ACCOUNT_ID"] as const) {
+    const accountId = normalizeEnvValue(process.env[envKey]);
+    if (!accountId) continue;
+
+    const [account] = await db
+      .select({ id: accounts.id, userId: accounts.userId })
+      .from(accounts)
+      .where(eq(accounts.id, accountId));
+
+    if (!account) {
+      return {
+        ok: false,
+        error: "Mapped account not found",
+        accountEnvKey: envKey,
+        accountId,
+      };
+    }
+    return { ok: true, account };
+  }
+  return null;
+}
 
 async function resolveAccount(
   accountEnvKey: string | null
@@ -53,6 +79,11 @@ async function resolveAccount(
       process.env[accountEnvKey as keyof NodeJS.ProcessEnv]
     );
     if (!accountId) {
+      // If a card suffix env var like CARD_5841 isn't set yet, allow DEFAULT_CARD_ACCOUNT / DEFAULT_ACCOUNT_ID
+      if (accountEnvKey.startsWith("CARD_")) {
+        const defaultRes = await resolveExplicitDefaultAccount();
+        if (defaultRes) return defaultRes;
+      }
       return {
         ok: false,
         error: `Unknown account mapping for ${accountEnvKey}`,
@@ -79,29 +110,13 @@ async function resolveAccount(
 
   // Notification omitted card/IBAN digits (e.g. "Nakup 9,99 EUR pri MERCHANT...").
   // 1) Check explicit default env vars first.
-  for (const envKey of ["DEFAULT_CARD_ACCOUNT", "DEFAULT_ACCOUNT_ID"] as const) {
-    const accountId = normalizeEnvValue(process.env[envKey]);
-    if (!accountId) continue;
-
-    const [account] = await db
-      .select({ id: accounts.id, userId: accounts.userId })
-      .from(accounts)
-      .where(eq(accounts.id, accountId));
-
-    if (!account) {
-      return {
-        ok: false,
-        error: "Mapped account not found",
-        accountEnvKey: envKey,
-        accountId,
-      };
-    }
-    return { ok: true, account };
-  }
+  const defaultRes = await resolveExplicitDefaultAccount();
+  if (defaultRes) return defaultRes;
 
   // 2) Fall back to a single unambiguous valid account mapped via CARD_* or IBAN_*.
   for (const prefix of ["CARD_", "IBAN_"] as const) {
-    const candidateIds = collectPrefixedAccountIds(prefix);
+    const entries = collectPrefixedEnvEntries(prefix);
+    const candidateIds = Array.from(new Set(entries.map((e) => e.accountId)));
     if (candidateIds.length === 0) continue;
 
     const matchedAccounts = await db
@@ -113,10 +128,15 @@ async function resolveAccount(
       return { ok: true, account: matchedAccounts[0] };
     }
     if (matchedAccounts.length > 1) {
+      const matchedIds = new Set(matchedAccounts.map((a) => a.id));
+      const conflictingEnvKeys = entries
+        .filter((e) => matchedIds.has(e.accountId))
+        .map((e) => e.envKey);
       return {
         ok: false,
         error:
           "Multiple accounts configured; set DEFAULT_CARD_ACCOUNT in environment variables",
+        conflictingEnvKeys,
       };
     }
   }
@@ -196,6 +216,9 @@ app.post("/", async (c) => {
           ? { accountEnvKey: resolved.accountEnvKey }
           : {}),
         ...(resolved.accountId ? { accountId: resolved.accountId } : {}),
+        ...(resolved.conflictingEnvKeys
+          ? { conflictingEnvKeys: resolved.conflictingEnvKeys }
+          : {}),
       },
       400
     );
