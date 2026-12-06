@@ -215,11 +215,26 @@ describe("parseBankMessage", () => {
     assert.equal(result.amount, -4500);
     assert.equal(result.payee, "MERCATOR");
     assert.equal(result.accountEnvKey, "CARD_1234");
-    assert.equal(result.date.getFullYear(), 2025);
-    assert.equal(result.date.getMonth(), 9);
-    assert.equal(result.date.getDate(), 28);
-    assert.equal(result.date.getHours(), 17);
-    assert.equal(result.date.getMinutes(), 24);
+    // 17:24 in Ljubljana on 28.10.2025 (CET, UTC+1)
+    assert.equal(result.date.toISOString(), "2025-10-28T16:24:00.000Z");
+  });
+
+  it("interprets bank times as Ljubljana time regardless of server TZ", () => {
+    // Late-evening purchase must stay on the same calendar day (CET, UTC+1)
+    const winter = parseBankMessage(
+      "NAKUP 28.10.2025 23:40, kartica ***1234, znesek 4,50 EUR, MERCATOR.",
+      { fallbackDate }
+    );
+    assert.ok(winter);
+    assert.equal(winter.date.toISOString(), "2025-10-28T22:40:00.000Z");
+
+    // Summer time (CEST, UTC+2)
+    const summer = parseBankMessage(
+      "NAKUP 15.07.2025 23:40, kartica ***1234, znesek 4,50 EUR, MERCATOR.",
+      { fallbackDate }
+    );
+    assert.ok(summer);
+    assert.equal(summer.date.toISOString(), "2025-07-15T21:40:00.000Z");
   });
 
   it("keeps supporting legacy SMS outflow (Odliv) with extra segments", () => {
@@ -233,9 +248,8 @@ describe("parseBankMessage", () => {
     assert.equal(result.payee, "SOMEONE");
     assert.equal(result.notes, "text — Ref 123");
     assert.equal(result.accountEnvKey, "IBAN_9148");
-    assert.equal(result.date.getFullYear(), 2025);
-    assert.equal(result.date.getMonth(), 10);
-    assert.equal(result.date.getDate(), 2);
+    // Date-only: midnight in Ljubljana on 02.11.2025 (CET, UTC+1)
+    assert.equal(result.date.toISOString(), "2025-11-01T23:00:00.000Z");
   });
 
   it("keeps supporting legacy SMS inflow (Priliv)", () => {

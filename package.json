@@ -7,6 +7,7 @@
     "build": "next build --turbopack",
     "start": "next start",
     "lint": "eslint",
+    "test": "TZ=UTC bun test",
     "icons:gen": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/generate-icons.ps1",
     "db:generate": "drizzle-kit generate:pg --schema db/schema.ts --out ./drizzle",
     "db:migrate": "bun ./scripts/migrate.ts",
@@ -15,6 +16,7 @@
   },
   "dependencies": {
     "@clerk/nextjs": "^6.33.7",
+    "@date-fns/tz": "^1.5.0",
     "@hono/clerk-auth": "^3.0.3",
     "@hono/zod-validator": "^0.7.4",
     "@hookform/resolvers": "^5.2.2",

@@ -1,4 +1,10 @@
 import { parse } from "date-fns";
+import { tz } from "@date-fns/tz";
+
+// Bank notifications carry Slovenian wall-clock times without an offset.
+// Interpret them in this zone explicitly, otherwise the result depends on the
+// server's TZ (UTC on Vercel) and late-evening transactions shift a day.
+const BANK_TIME_ZONE = "Europe/Ljubljana";
 
 export type ParsedBankMessage = {
   date: Date;
@@ -39,10 +45,12 @@ function parseSlovenianDate(
   timeStr: string | undefined,
   referenceDate: Date
 ): Date | null {
+  const options = { in: tz(BANK_TIME_ZONE) };
   const parsed = timeStr
-    ? parse(`${dateStr} ${timeStr}`, "dd.MM.yyyy HH:mm", referenceDate)
-    : parse(dateStr, "dd.MM.yyyy", referenceDate);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+    ? parse(`${dateStr} ${timeStr}`, "dd.MM.yyyy HH:mm", referenceDate, options)
+    : parse(dateStr, "dd.MM.yyyy", referenceDate, options);
+  // Return a plain Date (not TZDate) so callers and the DB driver see a normal instant.
+  return Number.isNaN(parsed.getTime()) ? null : new Date(parsed.getTime());
 }
 
 function extractIbanSuffix(value: string): string | null {
